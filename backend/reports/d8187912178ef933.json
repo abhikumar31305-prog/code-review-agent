@@ -1,0 +1,196 @@
+{
+  "language": "python",
+  "language_confidence": 0.95,
+  "summary": {
+    "functions": [
+      "__init__",
+      "is_valid_url",
+      "fetch",
+      "extract_links",
+      "crawl_page",
+      "crawl",
+      "print_results"
+    ],
+    "classes": [
+      "WebCrawler"
+    ],
+    "imports": [
+      "requests",
+      "bs4",
+      "urllib.parse",
+      "concurrent.futures",
+      "threading"
+    ],
+    "language": "python"
+  },
+  "static_analysis": "************* Module tmp8ksi38x2\n<code>:1:0: C0114: Missing module docstring (missing-module-docstring)\n<code>:2:0: E0401: Unable to import 'bs4' (import-error)\n<code>:7:0: C0115: Missing class docstring (missing-class-docstring)\n<code>:14:4: C0116: Missing function or method docstring (missing-function-docstring)\n<code>:18:4: C0116: Missing function or method docstring (missing-function-docstring)\n<code>:22:15: W0718: Catching too general exception Exception (broad-exception-caught)\n<code>:26:4: C0116: Missing function or method docstring (missing-function-docstring)\n<code>:37:4: C0116: Missing function or method docstring (missing-function-docstring)\n<code>:49:4: C0116: Missing function or method docstring (missing-function-docstring)\n<code>:62:4: C0116: Missing function or method docstring (missing-function-docstring)\n<code>:3:0: C0411: standard import \"urllib.parse.urljoin\" should be placed before third party imports \"requests\", \"bs4.BeautifulSoup\" (wrong-import-order)\n<code>:4:0: C0411: standard import \"concurrent.futures.ThreadPoolExecutor\" should be placed before third party imports \"requests\", \"bs4.BeautifulSoup\" (wrong-import-order)\n<code>:5:0: C0411: standard import \"threading\" should be placed before third party imports \"requests\", \"bs4.BeautifulSoup\" (wrong-import-order)\n\n-----------------------------------\nYour code has been rated at 7.07/10\n\n",
+  "classified_issues": [
+    {
+      "message": "<code>:1:0: C0114: Missing module docstring (missing-module-docstring)",
+      "severity": "info",
+      "line": 1,
+      "code": "C0114"
+    },
+    {
+      "message": "<code>:2:0: E0401: Unable to import 'bs4' (import-error)",
+      "severity": "critical",
+      "line": 2,
+      "code": "E0401"
+    },
+    {
+      "message": "<code>:7:0: C0115: Missing class docstring (missing-class-docstring)",
+      "severity": "info",
+      "line": 7,
+      "code": "C0115"
+    },
+    {
+      "message": "<code>:14:4: C0116: Missing function or method docstring (missing-function-docstring)",
+      "severity": "info",
+      "line": 14,
+      "code": "C0116"
+    },
+    {
+      "message": "<code>:18:4: C0116: Missing function or method docstring (missing-function-docstring)",
+      "severity": "info",
+      "line": 18,
+      "code": "C0116"
+    },
+    {
+      "message": "<code>:22:15: W0718: Catching too general exception Exception (broad-exception-caught)",
+      "severity": "info",
+      "line": 22,
+      "code": "W0718"
+    },
+    {
+      "message": "<code>:26:4: C0116: Missing function or method docstring (missing-function-docstring)",
+      "severity": "info",
+      "line": 26,
+      "code": "C0116"
+    },
+    {
+      "message": "<code>:37:4: C0116: Missing function or method docstring (missing-function-docstring)",
+      "severity": "info",
+      "line": 37,
+      "code": "C0116"
+    },
+    {
+      "message": "<code>:49:4: C0116: Missing function or method docstring (missing-function-docstring)",
+      "severity": "info",
+      "line": 49,
+      "code": "C0116"
+    },
+    {
+      "message": "<code>:62:4: C0116: Missing function or method docstring (missing-function-docstring)",
+      "severity": "info",
+      "line": 62,
+      "code": "C0116"
+    },
+    {
+      "message": "<code>:3:0: C0411: standard import \"urllib.parse.urljoin\" should be placed before third party imports \"requests\", \"bs4.BeautifulSoup\" (wrong-import-order)",
+      "severity": "info",
+      "line": 3,
+      "code": "C0411"
+    },
+    {
+      "message": "<code>:4:0: C0411: standard import \"concurrent.futures.ThreadPoolExecutor\" should be placed before third party imports \"requests\", \"bs4.BeautifulSoup\" (wrong-import-order)",
+      "severity": "info",
+      "line": 4,
+      "code": "C0411"
+    },
+    {
+      "message": "<code>:5:0: C0411: standard import \"threading\" should be placed before third party imports \"requests\", \"bs4.BeautifulSoup\" (wrong-import-order)",
+      "severity": "info",
+      "line": 5,
+      "code": "C0411"
+    },
+    {
+      "message": "Your code has been rated at 7.07/10",
+      "severity": "info",
+      "line": null,
+      "code": null
+    }
+  ],
+  "security_vulnerabilities": [
+    {
+      "line": 23,
+      "severity": "low",
+      "name": "String Formatting",
+      "description": "Ensure user input in format strings is sanitized",
+      "cwe": "CWE-134",
+      "code_snippet": "print(f\"Failed to fetch {url}: {e}\")"
+    },
+    {
+      "line": 64,
+      "severity": "low",
+      "name": "String Formatting",
+      "description": "Ensure user input in format strings is sanitized",
+      "cwe": "CWE-134",
+      "code_snippet": "print(f\"\\nURL: {url}\")"
+    },
+    {
+      "line": 65,
+      "severity": "low",
+      "name": "String Formatting",
+      "description": "Ensure user input in format strings is sanitized",
+      "cwe": "CWE-134",
+      "code_snippet": "print(f\"Found {len(links)} links\")"
+    }
+  ],
+  "performance_issues": [],
+  "metrics": {
+    "loc": 79,
+    "sloc": 61,
+    "blank_lines": 18,
+    "comment_ratio": 0.0,
+    "complexity": {
+      "__init__": 1,
+      "is_valid_url": 3,
+      "fetch": 2,
+      "extract_links": 3,
+      "crawl_page": 2,
+      "crawl": 3,
+      "print_results": 3
+    },
+    "average_complexity": 2.43,
+    "complexity_rating": {
+      "label": "Simple",
+      "color": "#22c55e"
+    },
+    "maintainability": {
+      "score": 100,
+      "rating": "A",
+      "label": "Excellent"
+    }
+  },
+  "quality_score": {
+    "score": 77.0,
+    "grade": "C",
+    "label": "Fair",
+    "color": "#eab308",
+    "deductions": [
+      {
+        "category": "Security",
+        "points": 3,
+        "icon": "\ud83d\udd12"
+      },
+      {
+        "category": "Static Analysis",
+        "points": 20,
+        "icon": "\ud83d\udccb"
+      }
+    ],
+    "breakdown": {
+      "security": 37,
+      "complexity": 20,
+      "maintainability": 20,
+      "static_analysis": 0
+    }
+  },
+  "ai_review": {
+    "review": "AI review failed: Error code: 429 - {'error': {'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.', 'type': 'insufficient_quota', 'param': None, 'code': 'insufficient_quota'}}",
+    "issues": [],
+    "fix_suggestions": []
+  },
+  "id": "d8187912178ef933",
+  "timestamp": "2026-02-16T23:07:59.811247"
+}
