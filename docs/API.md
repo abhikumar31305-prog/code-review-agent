@@ -36,7 +36,8 @@ Review a single code file.
 ```json
 {
   "code": "string",       // Required: Source code to review
-  "language": "string"    // Optional: python, javascript, typescript, java, cpp
+  "language": "string",   // Optional: python, javascript, typescript, java, cpp
+  "filename": "main.py"   // Optional: label included in the saved report
 }
 ```
 
@@ -328,6 +329,7 @@ List recent code review reports.
   "reports": [
     {
       "id": "abc123def456",
+      "filename": "main.py",
       "timestamp": "2026-02-16T10:30:00",
       "language": "python",
       "quality_score": 85.0,
@@ -382,10 +384,10 @@ Query historical reports with filters.
 ```json
 {
   "language": "python",      // Optional
-  "start_date": "2026-01-01", // Optional
-  "end_date": "2026-02-16",   // Optional
-  "min_score": 70,            // Optional
-  "limit": 10
+  "start_date": "2026-01-01T00:00:00", // Optional
+  "end_date": "2026-02-16T23:59:59",   // Optional
+  "min_score": 70,                       // Optional
+  "limit": 10                            // Optional, max 100
 }
 ```
 

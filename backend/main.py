@@ -1,5 +1,7 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
@@ -13,6 +15,9 @@ import sys
 import tempfile
 import httpx
 import asyncio
+import shutil
+import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -20,23 +25,72 @@ from typing import Optional, List
 
 load_dotenv()
 
-# OPTIONAL: OpenAI (install openai package first)
-from openai import OpenAI
+try:
+    from openai import OpenAI
+except ImportError:
+    OpenAI = None
 
 # ==============================
 # FastAPI App
 # ==============================
 
-app = FastAPI(title="Code Review Agent API")
+app = FastAPI(
+    title="Code Review Agent API",
+    version="1.0.0",
+    description="Static-analysis and optional AI-assisted code review API.",
+)
 
-# Allow frontend access (React)
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+RATE_BUCKETS = defaultdict(list)
+
+@app.middleware("http")
+async def protect_requests(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_BATCH_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "Request body exceeds the size limit."})
+        except ValueError:
+            pass
+
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    bucket = RATE_BUCKETS[client_ip]
+    bucket[:] = [timestamp for timestamp in bucket if now - timestamp < 60]
+    if len(bucket) >= RATE_LIMIT_PER_MINUTE and request.url.path not in {"/", "/health", "/ready"}:
+        return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded. Please retry later."})
+    bucket.append(now)
+
+    return await call_next(request)
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "Invalid request.", "errors": exc.errors()},
+    )
+
+@app.exception_handler(Exception)
+async def internal_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An internal processing error occurred."},
+    )
 
 # ==============================
 # Constants & Configuration
@@ -68,18 +122,24 @@ BATCH_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 # Input Models
 # ==============================
 
+MAX_CODE_BYTES = int(os.getenv("MAX_CODE_BYTES", "100000"))
+MAX_BATCH_BYTES = int(os.getenv("MAX_BATCH_BYTES", "500000"))
+RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+
+
 class CodeInput(BaseModel):
-    code: str
-    language: str | None = None
+    code: str = Field(min_length=1, max_length=MAX_CODE_BYTES)
+    language: str | None = Field(default=None, max_length=20)
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
 
 class FileInput(BaseModel):
-    filename: str
-    code: str
-    language: str | None = None
+    filename: str = Field(min_length=1, max_length=255)
+    code: str = Field(min_length=1, max_length=MAX_CODE_BYTES)
+    language: str | None = Field(default=None, max_length=20)
 
 class BatchCodeInput(BaseModel):
-    files: List[FileInput]
-    use_local_llm: bool = False  # Override to use local LLM for this request
+    files: List[FileInput] = Field(min_length=1, max_length=20)
+    use_local_llm: bool = False
 
 class LLMConfigUpdate(BaseModel):
     provider: str | None = None  # "openai", "ollama", "auto"
@@ -88,7 +148,11 @@ class LLMConfigUpdate(BaseModel):
 
 class HistoryQuery(BaseModel):
     code_hash: str | None = None
-    limit: int = 10
+    language: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    min_score: float | None = Field(default=None, ge=0, le=100)
+    limit: int = Field(default=10, ge=1, le=100)
 
 # ==============================
 # Language Detection
@@ -345,7 +409,9 @@ def detect_security_vulnerabilities(code: str, language: str) -> list[dict]:
                     "name": pattern_info["name"],
                     "description": pattern_info["description"],
                     "cwe": pattern_info.get("cwe", ""),
-                    "code_snippet": line.strip()[:100]
+                    "code_snippet": line.strip()[:100],
+                    "detection_source": "deterministic-pattern",
+                    "verification_status": "heuristic",
                 })
     
     # Sort by severity
@@ -420,7 +486,14 @@ def calculate_maintainability_index(code: str, complexity: dict, loc: int) -> di
     """
     import math
     
-    avg_complexity = sum(complexity.values()) / max(len(complexity), 1) if complexity else 1
+    numeric_complexities = [
+        value for value in complexity.values()
+        if isinstance(value, (int, float))
+    ]
+    avg_complexity = (
+        sum(numeric_complexities) / max(len(numeric_complexities), 1)
+        if numeric_complexities else 1
+    )
     
     # Simplified MI calculation
     mi = 171 - (0.23 * avg_complexity) - (16.2 * math.log(max(loc, 1)))
@@ -458,7 +531,14 @@ def analyze_code_metrics(code: str, language: str) -> dict:
     
     # Calculate complexity
     complexity = calculate_cyclomatic_complexity(code, language)
-    avg_complexity = sum(complexity.values()) / max(len(complexity), 1) if complexity else 1
+    numeric_complexities = [
+        value for value in complexity.values()
+        if isinstance(value, (int, float))
+    ]
+    avg_complexity = (
+        sum(numeric_complexities) / max(len(numeric_complexities), 1)
+        if numeric_complexities else 1
+    )
     
     # Calculate maintainability
     maintainability = calculate_maintainability_index(code, complexity, sloc)
@@ -649,7 +729,9 @@ def analyze_performance(code: str, language: str) -> list[dict]:
                     "severity": pattern_info["severity"],
                     "issue": pattern_info["issue"],
                     "category": pattern_info["category"],
-                    "code_snippet": line.strip()[:80]
+                    "code_snippet": line.strip()[:80],
+                    "detection_source": "deterministic-pattern",
+                    "verification_status": "heuristic",
                 })
     
     return issues
@@ -677,6 +759,14 @@ def classify_issues(static_output: str, language: str) -> list[dict]:
         # Skip empty lines and headers
         if not line.strip() or line.startswith('---') or line.startswith('***'):
             continue
+        if (
+            re.search(r'\bno\s+(?:obvious\s+)?issues?\s+(?:were\s+)?(?:found|detected)\b', line_lower)
+            or line_lower.lstrip().startswith("your code has been rated")
+            or line_lower.lstrip().startswith("note: install")
+            or re.match(r'\s*(?:eslint|pylint)\s+(?:analysis timed out|not available|not found)\b', line_lower)
+            or re.match(r'\s*basic\s+\w+\s+analysis\s*:', line_lower)
+        ):
+            continue
         
         # Determine severity
         severity = "info"
@@ -698,7 +788,9 @@ def classify_issues(static_output: str, language: str) -> list[dict]:
                 "message": line.strip(),
                 "severity": severity,
                 "line": line_num,
-                "code": issue_code
+                "code": issue_code,
+                "detection_source": "static-analysis",
+                "verification_status": "tool-output" if issue_code else "basic-check",
             })
     
     return issues[:50]  # Limit to 50 issues
@@ -742,23 +834,37 @@ def run_eslint(code: str, is_typescript: bool = False) -> str:
         file_path = f.name
 
     try:
-        # Try running eslint
+        frontend_dir = Path(__file__).parent.parent / "code-review-frontend"
+        eslint_script = frontend_dir / "node_modules" / "eslint" / "bin" / "eslint.js"
+        node_executable = shutil.which("node")
+        if not eslint_script.is_file() or not node_executable:
+            return "ESLint not available. Running basic analysis instead."
+
         result = subprocess.run(
-            ["npx", "eslint", file_path, "--no-eslintrc", "--env", "es2021", "--env", "node"],
+            [
+                node_executable,
+                str(eslint_script),
+                file_path,
+                "--no-eslintrc",
+                "--env",
+                "es2021",
+                "--env",
+                "node",
+            ],
             capture_output=True,
             text=True,
-            timeout=30,
-            shell=True  # Needed for npx on Windows
+            timeout=10,
+            shell=False,
         )
         output = result.stdout or result.stderr or "No issues found by ESLint"
         output = output.replace(file_path, "<code>")
         return output
     except subprocess.TimeoutExpired:
-        return "ESLint analysis timed out."
+        return "ESLint not available: analysis timed out. Running basic analysis instead."
     except FileNotFoundError:
-        return "ESLint not available. Basic syntax check only.\n\nTo enable: npm install -g eslint"
+        return "ESLint not available. Running basic analysis instead."
     except Exception as e:
-        return f"ESLint not available: {str(e)}\n\nBasic syntax check will be performed by AI review."
+        return f"ESLint not available: {str(e)}. Running basic analysis instead."
     finally:
         try:
             os.unlink(file_path)
@@ -824,12 +930,12 @@ def run_static_analysis(code: str, language: str) -> str:
     elif language == "javascript":
         result = run_eslint(code, is_typescript=False)
         if "not available" in result.lower():
-            return run_basic_analysis(code, language)
+            return f"{result}\n\n{run_basic_analysis(code, language)}"
         return result
     elif language == "typescript":
         result = run_eslint(code, is_typescript=True)
         if "not available" in result.lower():
-            return run_basic_analysis(code, language)
+            return f"{result}\n\n{run_basic_analysis(code, language)}"
         return result
     else:
         # Java, C++ - use basic analysis (more complex linters need more setup)
@@ -841,9 +947,12 @@ def run_static_analysis(code: str, language: str) -> str:
 
 def get_openai_client():
     api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
+    if not api_key or OpenAI is None:
         return None
-    return OpenAI(api_key=api_key)
+    try:
+        return OpenAI(api_key=api_key)
+    except Exception:
+        return None
 
 def check_ollama_status() -> dict:
     """Check if Ollama is running and available"""
@@ -927,7 +1036,10 @@ def ai_review(code: str, summary: dict, static_output: str, language: str,
             "review": "AI review skipped: No LLM available. Set OPENAI_API_KEY or start Ollama for AI-powered review.",
             "fix_suggestions": [],
             "issues": [],
-            "provider": "none"
+            "positive_aspects": [],
+            "provider": "none",
+            "status": "unavailable",
+            "verification_status": "not-applicable",
         }
 
     lang_specific_guidelines = {
@@ -1013,12 +1125,22 @@ Return ONLY valid JSON, no markdown code fences.
                     response_text = parts[1]
             
             ai_result = json.loads(response_text.strip())
+            ai_issues = ai_result.get("issues", [])
+            for issue in ai_issues:
+                issue.setdefault("detection_source", "ai")
+                issue.setdefault("verification_status", "ai-suggested")
+            ai_fixes = ai_result.get("fix_suggestions", [])
+            for fix in ai_fixes:
+                fix.setdefault("detection_source", "ai")
+                fix.setdefault("verification_status", "ai-suggested")
             return {
                 "review": ai_result.get("summary", ""),
-                "issues": ai_result.get("issues", []),
-                "fix_suggestions": ai_result.get("fix_suggestions", []),
+                "issues": ai_issues,
+                "fix_suggestions": ai_fixes,
                 "positive_aspects": ai_result.get("positive_aspects", []),
-                "provider": provider
+                "provider": provider,
+                "status": "completed",
+                "verification_status": "ai-suggested",
             }
         except json.JSONDecodeError:
             # Fallback to plain text response
@@ -1027,15 +1149,19 @@ Return ONLY valid JSON, no markdown code fences.
                 "issues": [],
                 "fix_suggestions": [],
                 "positive_aspects": [],
-                "provider": provider
+                "provider": provider,
+                "status": "plain-text",
+                "verification_status": "ai-suggested",
             }
 
     except Exception as e:
         return {
-            "review": f"AI review failed: {str(e)}",
+            "review": "AI review failed. Static analysis remains available.",
             "issues": [],
             "fix_suggestions": [],
-            "provider": provider
+            "positive_aspects": [],
+            "provider": provider,
+            "status": "error",
         }
 
 # ==============================
@@ -1063,6 +1189,8 @@ def save_report(report_id: str, report_data: dict) -> bool:
 
 def load_report(report_id: str) -> dict:
     """Load report from JSON file"""
+    if not re.fullmatch(r"[a-fA-F0-9]{16}", report_id):
+        return None
     try:
         report_file = REPORTS_DIR / f"{report_id}.json"
         if report_file.exists():
@@ -1083,6 +1211,7 @@ def list_reports(limit: int = 20) -> list[dict]:
                 data = json.load(f)
                 reports.append({
                     "id": data.get("id"),
+                    "filename": data.get("filename"),
                     "timestamp": data.get("timestamp"),
                     "language": data.get("language"),
                     "quality_score": data.get("quality_score", {}).get("score"),
@@ -1098,7 +1227,23 @@ def list_reports(limit: int = 20) -> list[dict]:
 
 @app.get("/")
 def home():
-    return {"message": "Code Review Agent Backend Running 🚀", "supported_languages": list(LANGUAGE_PATTERNS.keys())}
+    return {
+        "status": "ok",
+        "service": "Code Review Agent API",
+        "supported_languages": list(LANGUAGE_PATTERNS.keys()),
+    }
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+@app.get("/ready")
+def readiness():
+    return {
+        "status": "ready",
+        "static_analysis": "pylint" if shutil.which("pylint") else "basic",
+        "openai_configured": get_openai_client() is not None,
+    }
 
 @app.get("/languages")
 def get_languages():
@@ -1161,6 +1306,7 @@ def review_code(input: CodeInput):
     # Generate report ID and save
     report_id = generate_report_id(input.code, language)
     report_data = {
+        "filename": input.filename,
         "language": language,
         "language_confidence": confidence,
         "summary": summary,
@@ -1176,6 +1322,7 @@ def review_code(input: CodeInput):
 
     return {
         "report_id": report_id,
+        "filename": input.filename,
         "language": language,
         "language_confidence": confidence,
         "summary": summary,
@@ -1268,6 +1415,8 @@ def review_batch(input: BatchCodeInput):
     
     if len(input.files) > 20:
         raise HTTPException(status_code=400, detail="Maximum 20 files per batch")
+    if sum(len(file.code.encode("utf-8")) for file in input.files) > MAX_BATCH_BYTES:
+        raise HTTPException(status_code=413, detail="Batch payload exceeds the size limit")
     
     results = []
     total_score = 0
@@ -1290,7 +1439,7 @@ def review_batch(input: BatchCodeInput):
         except Exception as e:
             results.append({
                 "filename": file.filename,
-                "error": str(e)
+                "error": "The file could not be reviewed because of an internal processing error."
             })
     
     # Calculate aggregate metrics
@@ -1352,6 +1501,11 @@ def get_llm_status():
 @app.post("/llm/config")
 def update_llm_config(config: LLMConfigUpdate):
     """Update LLM configuration at runtime"""
+    if os.getenv("ALLOW_RUNTIME_CONFIG", "false").lower() not in {"1", "true", "yes"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Runtime configuration is disabled. Configure provider settings through environment variables.",
+        )
     if config.provider:
         if config.provider not in ["openai", "ollama", "auto"]:
             raise HTTPException(status_code=400, detail="Invalid provider. Use 'openai', 'ollama', or 'auto'")
@@ -1424,6 +1578,8 @@ def query_history(query: HistoryQuery):
 @app.delete("/reports/{report_id}")
 def delete_report(report_id: str):
     """Delete a specific report"""
+    if not re.fullmatch(r"[a-fA-F0-9]{16}", report_id):
+        raise HTTPException(status_code=404, detail="Report not found")
     report_file = REPORTS_DIR / f"{report_id}.json"
     if report_file.exists():
         report_file.unlink()
